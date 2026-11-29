@@ -1,12 +1,13 @@
 node_modules/
 build/
 dist/
+gh-pages/
 coverage/
 .DS_Store
 *.log
 .env*
 !.env.example
 data/.publish-secret
+data/*.tmp
 public/apks/uploads/
 public/assets/uploads/
-

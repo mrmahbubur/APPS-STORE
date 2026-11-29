@@ -79,6 +79,39 @@ npm run build
 
 ---
 
+## Project Structure & Security Controls
+
+```
+├── public/                 Static store icons, binaries, robots.txt, sitemap.xml
+├── src/                    React frontend UI, components, and client fallbacks
+├── shared/                 Browser- and Node-safe catalog metadata & package helpers
+├── server/
+│   ├── config.ts           Centralized environment variable loading & runtime config
+│   ├── db.ts               Catalog, review, and submission JSON persistence
+│   ├── publish-service.ts  HMAC payment tokens, BSC RPC checks, binary & URL validation
+│   └── middleware/
+│       ├── security.ts     Helmet headers, HTTPS redirect, restricted CORS, rate limits, PII masking
+│       └── validation.ts   Zod request body schemas and input validation helpers
+├── server.ts               Express entry point & API routes
+├── .env.example            Environment variable names only (no secret values)
+└── render.yaml             Render production deployment configuration
+```
+
+### Key Safeguards
+- **Secrets stay server-side**: Environment variables are loaded exclusively in `server/config.ts`; `.env` is ignored by Git and `.env.example` lists variable names only.
+- **HTTP security & CORS**: `helmet` sets `Content-Security-Policy`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, and `Strict-Transport-Security` (in production). API endpoints enforce restricted CORS origins (no wildcard `*`) and rate limiting via `express-rate-limit`.
+- **Server-side verification & validation**: Form inputs, reviews, and publishing submissions are validated with `zod`; BEP-20 publishing payments are verified on-chain with HMAC-signed tokens and replay checks; external download URLs block localhost/private IPs; public `/api/publish/submissions` and third-party `/api/apps` responses mask developer emails and full transaction hashes unless authorized with `MRS_ADMIN_KEY`.
+- **Safe static uploads**: Binary uploads under `/apks` are served with `Content-Disposition: attachment` and `nosniff`; icon uploads under `/assets/uploads` enforce image MIME checks.
+
+### Environment Variables
+See `.env.example` for all supported variable names:
+- `PORT`, `HOST`, `NODE_ENV`
+- `APP_URL`, `ALLOWED_ORIGINS`
+- `MRS_PAYMENT_SECRET`, `MRS_ADMIN_KEY`
+- `PUBLISHING_FEE_USD`, `VITE_PUBLISHING_FEE_USD`
+
+---
+
 ## Key Backend Endpoints
 
 | Method | Path | Description |
@@ -88,8 +121,9 @@ npm run build
 | `GET` | `/download/:filename` | Direct file download from `public/apks/` |
 | `GET` | `/api/meta` | Store metadata, owner profile (`M R S`), 28 store categories, and policies |
 | `GET` | `/api/sponsors` | Device-aware sponsor grouping (`?platform=`, `?tab=`, `?device=`, `?category=`, `X-Device-Platform`, `X-Device-Mobile`, `Sec-CH-UA-Platform`, `Sec-CH-UA-Mobile`, `User-Agent`) returning `resolvedDevice`, `isMobile`, `primaryFeatured`, `contextual`, `featured`, `list`, and `detail` plus `POST /api/sponsors/:id/click` |
-| `GET/POST` | `/api/reviews/:appId` | Persistent ratings & device reviews (`Windows 11 PC`, `Android Mobile`, `Android TV`, etc.) |
-| `POST` | `/api/publish/verify-payment` | Verifies `$5.00 USD` BEP-20 USDT transfer on BNB Smart Chain or records Binance Pay Order ID |
-| `POST` | `/api/publish/upload-apk` / `/api/publish/upload-package` | Accepts `.apk`, `.exe`, `.msi`, `.msix`, `.msixbundle`, `.appx`, `.appxbundle`, or `.zip` binaries up to 150 MB |
-| `POST` | `/api/publish/submit` | Finalizes listing creation, SHA-256 auditing, and live catalog persistence |
+| `GET/POST` | `/api/reviews/:appId` | Rate-limited, Zod-validated ratings & device reviews (`Windows 11 PC`, `Android Mobile`, `Android TV`, etc.) |
+| `POST` | `/api/publish/verify-payment` | Rate-limited verification of BEP-20 stablecoin transfers (`USDT`, `USDC`, `BUSD`) or Binance Pay Order IDs |
+| `POST` | `/api/publish/upload-apk` / `/api/publish/upload-package` | Accepts verified `.apk`, `.exe`, `.msi`, `.msix`, `.msixbundle`, `.appx`, `.appxbundle`, or `.zip` binaries up to 150 MB |
+| `GET` | `/api/publish/submissions` | Lists sanitized submission receipts (unmasked only with authorized `MRS_ADMIN_KEY`) |
+| `POST` | `/api/publish/submit` | Finalizes listing creation, fee shortfall enforcement, SHA-256 auditing, and live catalog persistence |
 | `GET` | `/api/health` | Verifies `data/` storage access and SHA-256 integrity across self-hosted packages |

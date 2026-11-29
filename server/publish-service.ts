@@ -18,6 +18,7 @@ import {
   isWindowsPackage,
 } from '../shared/package-utils.ts';
 import { PUBLISHING_FEE_USD, getPublishingFeeLabels } from '../shared/store-metadata.ts';
+import { serverConfig } from './config.ts';
 
 export type {
   ApkInspectionResult,
@@ -49,8 +50,8 @@ const BSC_RPC_ENDPOINTS = [
 const SECRET_FILE = path.resolve(process.cwd(), 'data/.publish-secret');
 
 function getHmacSecret(): string {
-  if (process.env.MRS_PAYMENT_SECRET && process.env.MRS_PAYMENT_SECRET.length >= 16) {
-    return process.env.MRS_PAYMENT_SECRET;
+  if (serverConfig.mrsPaymentSecret && serverConfig.mrsPaymentSecret.length >= 16) {
+    return serverConfig.mrsPaymentSecret;
   }
   try {
     const dir = path.dirname(SECRET_FILE);

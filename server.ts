@@ -1,10 +1,28 @@
-import 'dotenv/config';
 import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
+import { serverConfig } from './server/config.ts';
 import { AppDatabase } from './server/db.ts';
+import {
+  apiRateLimiter,
+  enforceHttpsInProduction,
+  isAdminAuthorized,
+  logSecurityEvent,
+  publishRateLimiter,
+  restrictedCorsMiddleware,
+  sanitizeAppForPublic,
+  sanitizeSubmissionForPublic,
+  securityHeadersMiddleware,
+  writeRateLimiter,
+} from './server/middleware/security.ts';
+import {
+  createReviewBodySchema,
+  parseWithSchema,
+  publishSubmitBodySchema,
+  verifyPaymentBodySchema,
+} from './server/middleware/validation.ts';
 import {
   checkBscRpcHealth,
   fetchGravatarProfileByHandle,
@@ -60,86 +78,25 @@ function getRequestSponsorGroupingOptions(req: Request): SponsorGroupingOptions 
   };
 }
 
-function getCliFlagValue(flags: string[]): string | undefined {
-  const args = process.argv.slice(2);
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i];
-    for (const flag of flags) {
-      if (arg === flag && i + 1 < args.length) {
-        return args[i + 1];
-      }
-      if (arg.startsWith(`${flag}=`)) {
-        return arg.slice(flag.length + 1);
-      }
-    }
-  }
-  return undefined;
-}
-
-function parseValidPort(raw: string | undefined): number | undefined {
-  if (!raw) return undefined;
-  const parsed = Number.parseInt(raw.trim(), 10);
-  if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 65535) {
-    return parsed;
-  }
-  return undefined;
-}
-
-function detectProductionMode(): boolean {
-  const args = process.argv.slice(2);
-  if (args.includes('--dev') || args.includes('--development')) return false;
-  if (args.includes('--prod') || args.includes('--production')) return true;
-
-  const nodeEnv = (process.env.NODE_ENV || '').toLowerCase();
-  if (nodeEnv === 'production') return true;
-  if (nodeEnv === 'development') return false;
-
-  if (
-    process.env.RENDER === 'true' ||
-    Boolean(process.env.RENDER_SERVICE_ID) ||
-    Boolean(process.env.K_SERVICE) ||
-    Boolean(process.env.RAILWAY_ENVIRONMENT)
-  ) {
-    return true;
-  }
-
-  if (
-    process.env.npm_lifecycle_event === 'start' &&
-    fs.existsSync(path.resolve(process.cwd(), 'dist/index.html'))
-  ) {
-    return true;
-  }
-
-  return false;
-}
-
 const app = express();
-const isProduction = detectProductionMode();
+const { isProduction, port: PORT, host: HOST } = serverConfig;
 
-const cliPort = parseValidPort(getCliFlagValue(['--port', '-p']));
-const envPort =
-  !isProduction && process.env.DEFAULT_APP_PORT
-    ? parseValidPort(process.env.DEFAULT_APP_PORT)
-    : parseValidPort(
-        process.env.PORT && process.env.PORT !== process.env.NGINX_PORT
-          ? process.env.PORT
-          : process.env.DEFAULT_APP_PORT
-      );
-const PORT = cliPort ?? envPort ?? 3000;
-const HOST = getCliFlagValue(['--host', '-H']) || process.env.HOST || '0.0.0.0';
+app.set('trust proxy', 1);
+app.disable('x-powered-by');
 
-// Security and performance middleware
-app.use(express.json({ limit: '10mb' }));
-app.use(express.urlencoded({ extended: true }));
+// Security headers, HTTPS enforcement, body limits & CORS
+app.use(enforceHttpsInProduction);
+app.use(securityHeadersMiddleware);
+app.use(express.json({ limit: '2mb' }));
+app.use(express.urlencoded({ extended: true, limit: '2mb' }));
 
-// Security & caching headers (allow AI Studio iframe embedding)
 app.use((_req, res, next) => {
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('X-XSS-Protection', '1; mode=block');
   res.setHeader('Accept-CH', 'Sec-CH-UA-Platform, Sec-CH-UA-Mobile');
-  res.setHeader('Access-Control-Expose-Headers', `${DEVICE_PLATFORM_HEADER}, ${DEVICE_MOBILE_HEADER}`);
   next();
 });
+
+app.use('/api', restrictedCorsMiddleware);
+app.use('/api', apiRateLimiter);
 
 app.use('/api', (req: Request, res: Response, next: NextFunction) => {
   const ctx = getRequestSponsorGroupingOptions(req);
@@ -178,25 +135,37 @@ app.get('/api/apps', (req: Request, res: Response) => {
     sortBy: rawSort,
   });
 
+  const adminAuthorized = isAdminAuthorized(req);
+  const responseApps = adminAuthorized ? apps : apps.map(sanitizeAppForPublic);
+
   res.setHeader('Cache-Control', 'public, max-age=5, stale-while-revalidate=30');
   res.json({
     success: true,
-    total: apps.length,
-    apps,
+    total: responseApps.length,
+    apps: responseApps,
   });
 });
 
-// Static route for direct APK & Windows package files with correct MIME type
+// Static route for direct APK & Windows package files with strict download & MIME headers
 app.use('/apks', express.static(path.resolve(process.cwd(), 'public/apks'), {
   maxAge: '1d',
   setHeaders: (res, filePath) => {
     res.setHeader('Content-Type', getPackageMimeType(filePath));
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Disposition', `attachment; filename="${path.basename(filePath)}"`);
   }
 }));
 
-// Static route for dynamically uploaded app icons in both dev and production
+// Static route for uploaded app icons (image MIME enforcement, never executed as HTML/JS)
 app.use('/assets/uploads', express.static(path.resolve(process.cwd(), 'public/assets/uploads'), {
   maxAge: '7d',
+  setHeaders: (res, filePath) => {
+    const ext = path.extname(filePath).toLowerCase();
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    if (ext !== '.png' && ext !== '.jpg' && ext !== '.jpeg' && ext !== '.webp') {
+      res.setHeader('Content-Disposition', `attachment; filename="${path.basename(filePath)}"`);
+    }
+  }
 }));
 
 // 2. Direct download handling - streams APK directly from server storage
@@ -276,29 +245,25 @@ app.get('/api/publish/gravatar/:handle', async (req: Request, res: Response) => 
 });
 
 // 3a-1. Real Payment Verification Gate (USDT BEP-20 On-Chain or Binance Pay Order Record)
-app.post('/api/publish/verify-payment', async (req: Request, res: Response) => {
+app.post('/api/publish/verify-payment', publishRateLimiter, async (req: Request, res: Response) => {
   try {
+    const parsedBody = parseWithSchema(verifyPaymentBodySchema, req.body);
+    if (!parsedBody.success) {
+      return res.status(400).json({
+        success: false,
+        verified: false,
+        message: parsedBody.message,
+      });
+    }
+
     const { feeUsd: activeFeeUsd, exactUsd: activeFeeExactUsd } = getPublishingFeeLabels(
       AppDatabase.getSiteMeta()
     );
-    const { paymentMethod, txHash, appDetails } = req.body || {};
-    const cleanTx = String(txHash || '').trim();
-
-    if (paymentMethod !== 'USDT (BEP-20)' && paymentMethod !== 'Binance Pay') {
-      return res.status(400).json({
-        success: false,
-        message: 'Select either USDT (BEP-20) or Binance Pay.',
-      });
-    }
-
-    if (!cleanTx) {
-      return res.status(400).json({
-        success: false,
-        message: 'Enter your transaction hash or Binance Pay Order ID to verify payment.',
-      });
-    }
+    const { paymentMethod, txHash, appDetails } = parsedBody.data;
+    const cleanTx = txHash.trim();
 
     if (AppDatabase.isPaymentProofUsed(cleanTx)) {
+      logSecurityEvent('payment_replay_rejected', { paymentMethod });
       return res.status(409).json({
         success: false,
         message: 'This transaction hash / order ID has already been redeemed for a prior submission.',
@@ -308,6 +273,7 @@ app.post('/api/publish/verify-payment', async (req: Request, res: Response) => {
     if (paymentMethod === 'USDT (BEP-20)') {
       const check = await verifyBscUsdtPayment(cleanTx, activeFeeUsd);
       if (!check.verified) {
+        logSecurityEvent('bep20_verification_failed', { reason: check.message });
         return res.status(400).json({
           success: false,
           verified: false,
@@ -324,6 +290,11 @@ app.post('/api/publish/verify-payment', async (req: Request, res: Response) => {
         confirmations: check.confirmations,
         explorerUrl: check.explorerUrl,
         issuedAt: Date.now(),
+      });
+
+      logSecurityEvent('bep20_verification_succeeded', {
+        amountPaidUsd: check.amountPaidUsd,
+        blockNumber: check.blockNumber,
       });
 
       return res.json({
@@ -379,6 +350,11 @@ app.post('/api/publish/verify-payment', async (req: Request, res: Response) => {
       'Under Review'
     );
 
+    logSecurityEvent('binance_pay_submission_recorded', {
+      submissionId: submission.id,
+      amountPaidUsd: activeFeeUsd,
+    });
+
     const mailtoUrl = `mailto:mr216873@gmail.com?subject=${encodeURIComponent(
       `[Binance Pay Verification] ${submission.appTitle} (${submission.invoiceNumber})`
     )}&body=${encodeURIComponent(
@@ -395,9 +371,10 @@ app.post('/api/publish/verify-payment', async (req: Request, res: Response) => {
         'Binance Pay Order ID recorded under review. Personal Binance Pay orders require manual confirmation by M R S (mr216873@gmail.com); for instant automated on-chain verification and immediate package upload (.apk, .exe, .msi, .msix, .appx, .zip), pay with USDT (BEP-20).',
     });
   } catch (err: any) {
+    console.error('[verify-payment] Unexpected error:', err);
     return res.status(500).json({
       success: false,
-      message: err?.message || 'Payment verification failed.',
+      message: 'Payment verification could not be completed. Please try again.',
     });
   }
 });
@@ -405,6 +382,7 @@ app.post('/api/publish/verify-payment', async (req: Request, res: Response) => {
 // 3a-2. Upload App Icon Image (PNG / JPEG / WebP up to 3 MB)
 app.post(
   '/api/publish/upload-icon',
+  publishRateLimiter,
   express.raw({ type: 'application/octet-stream', limit: '4mb' }),
   (req: Request, res: Response) => {
     try {
@@ -442,9 +420,10 @@ app.post(
         iconUrl: `/assets/uploads/${storedName}`,
       });
     } catch (err: any) {
+      console.error('[upload-icon] Unexpected error:', err);
       return res.status(500).json({
         success: false,
-        message: err?.message || 'Failed to upload app icon.',
+        message: 'Failed to upload app icon.',
       });
     }
   }
@@ -453,6 +432,7 @@ app.post(
 // 3b. Inbuilt Binary Package Upload Endpoint (Android APK + Windows EXE/MSI/MSIX/APPX/ZIP)
 app.post(
   ['/api/publish/upload-apk', '/api/publish/upload-package'],
+  publishRateLimiter,
   express.raw({ type: 'application/octet-stream', limit: '150mb' }),
   (req: Request, res: Response) => {
     try {
@@ -565,25 +545,38 @@ app.post(
         updatedAt,
       });
     } catch (err: any) {
+      console.error('[upload-package] Unexpected error:', err);
       return res.status(500).json({
         success: false,
-        message: err?.message || 'Failed to store uploaded package.',
+        message: 'Failed to store uploaded package.',
       });
     }
   }
 );
 
-// 3c. List real developer submissions & receipts
-app.get('/api/publish/submissions', (_req: Request, res: Response) => {
+// 3c. List developer submissions & receipts (masks PII & full payment references unless admin key is authorized)
+app.get('/api/publish/submissions', (req: Request, res: Response) => {
+  const allSubmissions = AppDatabase.getAllSubmissions();
+  const adminAuthorized = isAdminAuthorized(req);
   return res.json({
     success: true,
-    submissions: AppDatabase.getAllSubmissions(),
+    submissions: adminAuthorized
+      ? allSubmissions
+      : allSubmissions.map(sanitizeSubmissionForPublic),
   });
 });
 
-// 3d. Finalize App Publishing (enforces verified HMAC payment token + replay check + server-side APK/URL verification)
-app.post('/api/publish/submit', async (req: Request, res: Response) => {
+// 3d. Finalize App Publishing (enforces Zod schema + verified HMAC payment token + replay check + server-side APK/URL verification)
+app.post('/api/publish/submit', publishRateLimiter, async (req: Request, res: Response) => {
   try {
+    const parsedBody = parseWithSchema(publishSubmitBodySchema, req.body);
+    if (!parsedBody.success) {
+      return res.status(400).json({
+        success: false,
+        message: parsedBody.message,
+      });
+    }
+
     const {
       appTitle,
       packageId,
@@ -605,28 +598,19 @@ app.post('/api/publish/submit', async (req: Request, res: Response) => {
       paymentMethod,
       verificationToken,
       tier = 'Standard',
-      paymentDetails = {},
-    } = req.body || {};
+      paymentDetails = { cryptoTxHash: '' },
+    } = parsedBody.data;
 
-    const cleanTitle = String(appTitle || '').trim();
-    const cleanEmail = String(developerEmail || '').trim();
+    const cleanTitle = appTitle;
+    const cleanEmail = developerEmail;
     const cleanLocalPath = String(localApkPath || '').trim();
     const cleanUrl = String(apkDownloadUrl || '').trim();
     const txHash = String(paymentDetails?.cryptoTxHash || '').trim();
 
-    if (!cleanTitle) {
-      return res.status(400).json({ success: false, message: 'Application name is required.' });
-    }
     if (!cleanLocalPath && !cleanUrl) {
       return res.status(400).json({
         success: false,
         message: 'Upload your app package (.apk, .exe, .msi, .msix, .appx, or .zip) in Step 3 or provide a valid direct download URL.',
-      });
-    }
-    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-      return res.status(400).json({
-        success: false,
-        message: 'A valid owner contact email address is required.',
       });
     }
 
@@ -643,6 +627,7 @@ app.post('/api/publish/submit', async (req: Request, res: Response) => {
       String(paymentMethod || '')
     );
     if (!tokenCheck.valid || !tokenCheck.payload) {
+      logSecurityEvent('publish_submit_invalid_token', { reason: tokenCheck.message });
       return res.status(403).json({
         success: false,
         message:
@@ -790,6 +775,12 @@ app.post('/api/publish/submit', async (req: Request, res: Response) => {
       `Dear MRS App Store Owner (mr216873@gmail.com),\n\nA new application has been verified on-chain, uploaded, and published via MRS App Store.\n\nInvoice Number: ${submission.invoiceNumber}\nTransaction ID: ${submission.transactionId}\nFee Verified: $${submission.amountPaidUsd.toFixed(2)} USD\nPayment Method: ${submission.paymentMethod}\nNetwork: ${submission.paymentDetails.cryptoNetwork || ''}\nTxHash: ${txHash}\nExplorer: ${tokenCheck.payload.explorerUrl || ''}\n\nApp Name: ${publishedApp.title}\nPlatform: ${publishedApp.platform}\nPackage File: ${publishedApp.fileName}\nPackage ID: ${publishedApp.packageId}\nVersion: ${publishedApp.version}\nSize: ${publishedApp.size}\nSHA-256: ${publishedApp.sha256}\nDownload URL: ${publishedApp.directDownloadUrl}\nOwner: ${publishedApp.ownerName} (${publishedApp.developerEmail})\nSubmitted At: ${submission.submittedAt}`
     )}`;
 
+    logSecurityEvent('app_published', {
+      appId: publishedApp.id,
+      submissionId: submission.id,
+      amountPaidUsd: submission.amountPaidUsd,
+    });
+
     return res.status(201).json({
       success: true,
       message: `${publishedApp.title} verified, uploaded, and published live!`,
@@ -799,9 +790,10 @@ app.post('/api/publish/submit', async (req: Request, res: Response) => {
       mailtoUrl,
     });
   } catch (err: any) {
+    console.error('[publish-submit] Unexpected error:', err);
     return res.status(500).json({
       success: false,
-      message: err?.message || 'Failed to process publication.',
+      message: 'Failed to process publication. Please try again.',
     });
   }
 });
@@ -872,7 +864,7 @@ app.get('/api/sponsors', (req: Request, res: Response) => {
   });
 });
 
-app.post('/api/sponsors/:id/click', (req: Request, res: Response) => {
+app.post('/api/sponsors/:id/click', writeRateLimiter, (req: Request, res: Response) => {
   const clicks = AppDatabase.incrementSponsorClick(req.params.id);
   return res.json({
     success: true,
@@ -901,25 +893,26 @@ app.get('/api/reviews/:appId', (req: Request, res: Response) => {
   });
 });
 
-app.post('/api/reviews/:appId', (req: Request, res: Response) => {
-  const { author, title, rating, comment, device } = req.body || {};
-  if (!author || !comment || !rating) {
+app.post('/api/reviews/:appId', writeRateLimiter, (req: Request, res: Response) => {
+  const parsedReview = parseWithSchema(createReviewBodySchema, req.body);
+  if (!parsedReview.success) {
     return res.status(400).json({
       success: false,
-      message: 'Author name, star rating, and review comment are required.'
+      message: parsedReview.message,
     });
   }
+  const { author, title, rating, comment, device } = parsedReview.data;
   const appItem = AppDatabase.getAppById(req.params.appId);
   const defaultReviewDevice = getDefaultReviewDeviceLabel(
     res.locals.resolvedDevice,
     appItem || undefined
   );
   const result = AppDatabase.addReview(req.params.appId, {
-    author: String(author),
-    title: String(title || 'App Review'),
-    rating: Number(rating),
-    comment: String(comment),
-    device: device ? String(device) : defaultReviewDevice
+    author,
+    title: title || 'App Review',
+    rating,
+    comment,
+    device: device || defaultReviewDevice
   });
   return res.status(201).json({
     success: true,
@@ -927,7 +920,7 @@ app.post('/api/reviews/:appId', (req: Request, res: Response) => {
   });
 });
 
-app.post('/api/reviews/:appId/:reviewId/helpful', (req: Request, res: Response) => {
+app.post('/api/reviews/:appId/:reviewId/helpful', writeRateLimiter, (req: Request, res: Response) => {
   const result = AppDatabase.markReviewHelpful(req.params.appId, req.params.reviewId);
   return res.json({
     success: true,
@@ -949,13 +942,18 @@ app.get('/api/health', async (req: Request, res: Response) => {
   });
 });
 
-// Structured JSON error middleware for API requests (e.g. malformed JSON payloads)
+// Structured JSON error middleware for API requests (logs details server-side, returns generic errors)
 app.use('/api', (err: any, _req: Request, res: Response, _next: NextFunction) => {
-  const status = err?.status || err?.statusCode || (err instanceof SyntaxError ? 400 : 500);
-  const message =
-    err instanceof SyntaxError
-      ? 'Invalid JSON request body.'
-      : err?.message || 'Internal backend error.';
+  const isSyntaxErr = err instanceof SyntaxError;
+  const status = isSyntaxErr ? 400 : err?.status || err?.statusCode || 500;
+  if (status >= 500) {
+    console.error('[API Error]', err);
+  }
+  const message = isSyntaxErr
+    ? 'Invalid JSON request body.'
+    : status < 500 && err?.message
+    ? err.message
+    : 'Internal backend error.';
   return res.status(status).json({
     success: false,
     message,
@@ -972,7 +970,7 @@ app.use('/api', (_req: Request, res: Response) => {
 // Start dev or production server
 async function startServer() {
   if (!isProduction) {
-    if (!process.env.DISABLE_HMR) {
+    if (!serverConfig.disableHmr) {
       process.env.DISABLE_HMR = 'true';
     }
     const { createServer: createViteServer } = await import('vite');

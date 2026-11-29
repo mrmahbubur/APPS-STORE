@@ -24,6 +24,7 @@ export const verifyPaymentBodySchema = z.object({
       version: z.string().trim().max(32).optional(),
       description: z.string().trim().max(4000).optional(),
       developerName: z.string().trim().max(100).optional(),
+      ownerName: z.string().trim().max(100).optional(),
       developerEmail: z.string().trim().max(160).optional(),
     })
     .optional(),

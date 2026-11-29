@@ -38,9 +38,7 @@ export const securityHeadersMiddleware = helmet({
         "'self'",
         'data:',
         'blob:',
-        'https://1.gravatar.com',
-        'https://www.gravatar.com',
-        'https://gravatar.com',
+        'https:',
       ],
       connectSrc: [
         "'self'",

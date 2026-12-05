@@ -9,6 +9,11 @@ import { Footer } from './components/Footer';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { SponsoredSpotlight } from './components/SponsoredSpotlight';
 import { SponsorIcon } from './components/SponsorIcon';
+import {
+  trackAppDownload,
+  trackAppView,
+  trackSponsorClick,
+} from './utils/analytics';
 import type {
   AppItem,
   CatalogSortOption,
@@ -171,6 +176,7 @@ export default function App() {
       url.searchParams.set('app', app.id);
       window.history.replaceState({}, '', url.toString());
     } catch {}
+    trackAppView(app);
   };
 
   const handleCloseDetail = () => {
@@ -256,6 +262,8 @@ export default function App() {
       )
     );
 
+    trackAppDownload(app);
+
     setActiveDownloadNotification(`Downloading ${app.fileName} directly from MRS App Store...`);
     setTimeout(() => setActiveDownloadNotification(null), 4000);
 
@@ -275,6 +283,7 @@ export default function App() {
         item.id === sponsor.id ? { ...item, clicks: (item.clicks || 0) + 1 } : item
       )
     );
+    trackSponsorClick(sponsor, selectedPlatform);
     if (hasBackend) {
       apiFetch(
         `./api/sponsors/${encodeURIComponent(sponsor.id)}/click`,

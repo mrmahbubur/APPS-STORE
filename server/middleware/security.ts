@@ -31,7 +31,7 @@ export const securityHeadersMiddleware = helmet({
   contentSecurityPolicy: {
     directives: {
       defaultSrc: ["'self'"],
-      scriptSrc: ["'self'", "'unsafe-inline'"],
+      scriptSrc: ["'self'", "'unsafe-inline'", 'https://www.googletagmanager.com'],
       styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
       fontSrc: ["'self'", 'https://fonts.gstatic.com', 'data:'],
       imgSrc: [
@@ -46,6 +46,10 @@ export const securityHeadersMiddleware = helmet({
         'https://bsc-rpc.publicnode.com',
         'https://bsc-dataseed1.defibit.io',
         'https://gravatar.com',
+        'https://www.googletagmanager.com',
+        'https://www.google-analytics.com',
+        'https://*.google-analytics.com',
+        'https://*.analytics.google.com',
       ],
       objectSrc: ["'none'"],
       baseUri: ["'self'"],

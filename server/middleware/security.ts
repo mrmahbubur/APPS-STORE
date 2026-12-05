@@ -31,7 +31,13 @@ export const securityHeadersMiddleware = helmet({
   contentSecurityPolicy: {
     directives: {
       defaultSrc: ["'self'"],
-      scriptSrc: ["'self'", "'unsafe-inline'", 'https://www.googletagmanager.com', 'https://*.googletagmanager.com'],
+      scriptSrc: [
+        "'self'",
+        "'unsafe-inline'",
+        'https://www.googletagmanager.com',
+        'https://*.googletagmanager.com',
+        'https://www.google-analytics.com',
+      ],
       styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
       fontSrc: ["'self'", 'https://fonts.gstatic.com', 'data:'],
       imgSrc: [
@@ -46,12 +52,21 @@ export const securityHeadersMiddleware = helmet({
         'https://bsc-rpc.publicnode.com',
         'https://bsc-dataseed1.defibit.io',
         'https://gravatar.com',
+        'https://*.gravatar.com',
         'https://www.googletagmanager.com',
         'https://*.googletagmanager.com',
         'https://www.google-analytics.com',
         'https://*.google-analytics.com',
         'https://*.analytics.google.com',
+        'https://stats.g.doubleclick.net',
+        'https://www.google.com',
       ],
+      frameSrc: [
+        "'self'",
+        'https://www.googletagmanager.com',
+        'https://*.googletagmanager.com',
+      ],
+      frameAncestors: ["'self'", 'https:'],
       objectSrc: ["'none'"],
       baseUri: ["'self'"],
       formAction: ["'self'"],
@@ -82,13 +97,21 @@ function isAllowedApiOrigin(origin: string, req: Request): boolean {
     return true;
   }
 
-  const forwardedHost = req.headers['x-forwarded-host'];
-  const rawHost = Array.isArray(forwardedHost)
-    ? forwardedHost[0]
-    : forwardedHost || req.headers.host || '';
-  const cleanHost = rawHost.split(',')[0].trim().toLowerCase();
-  if (cleanHost && parsed.host.toLowerCase() === cleanHost) {
+  const secFetchSite = req.headers['sec-fetch-site'];
+  if (secFetchSite === 'same-origin') {
     return true;
+  }
+
+  const candidateHostHeaders = [
+    req.headers['x-forwarded-host'],
+    req.headers.host,
+  ];
+  for (const rawHeader of candidateHostHeaders) {
+    const first = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader || '';
+    const cleanHost = first.split(',')[0].trim().toLowerCase();
+    if (cleanHost && parsed.host.toLowerCase() === cleanHost) {
+      return true;
+    }
   }
 
   if (!serverConfig.isProduction) {

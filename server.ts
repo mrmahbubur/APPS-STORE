@@ -316,7 +316,9 @@ app.post('/api/publish/verify-payment', publishRateLimiter, async (req: Request,
     }
 
     const appTitle = String(appDetails?.appTitle || '').trim();
-    const developerName = String(appDetails?.developerName || appTitle).trim();
+    const developerName = String(
+      appDetails?.developerName || appDetails?.ownerName || appTitle
+    ).trim();
     const developerEmail = String(appDetails?.developerEmail || '').trim();
 
     if (!appTitle || !developerEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(developerEmail)) {

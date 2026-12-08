@@ -1,6 +1,6 @@
 {
   "name": "MRS App Store",
-  "description": "Official MRS App Store owned by M R S — direct Android APK (M R S IPTV, Camillia Ai), Smart TV, and Windows (.exe, .msi, .msix, .zip) downloads with SHA-256 verification, 28 app categories, real user reviews, and BEP-20 app publishing.",
+  "description": "Download verified Android APKs, Smart TV apps, and Windows installers with SHA-256 checksums, real reviews, and direct hosting on MRS App Store by M R S.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

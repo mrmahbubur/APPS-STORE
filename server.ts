@@ -32,6 +32,12 @@ import {
   verifyExternalApkUrl,
   verifyPaymentVerificationToken,
 } from './server/publish-service.ts';
+import {
+  buildRobotsTxt,
+  buildSitemapXml,
+  injectSeoIntoHtml,
+  resolveRequestOrigin,
+} from './server/seo.ts';
 
 import {
   SUPPORTED_PACKAGE_EXTENSIONS,
@@ -969,6 +975,40 @@ app.use('/api', (_req: Request, res: Response) => {
   });
 });
 
+// Dynamic SEO endpoints (robots.txt & sitemap.xml)
+app.get('/robots.txt', (req: Request, res: Response) => {
+  const origin = resolveRequestOrigin(req);
+  res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+  res.setHeader('Cache-Control', 'public, max-age=3600');
+  return res.send(buildRobotsTxt(origin));
+});
+
+app.get('/sitemap.xml', (req: Request, res: Response) => {
+  const origin = resolveRequestOrigin(req);
+  const xml = buildSitemapXml(origin, AppDatabase.getAllApps());
+  res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+  res.setHeader('Cache-Control', 'public, max-age=300');
+  return res.send(xml);
+});
+
+function buildSeoHtmlForRequest(rawHtml: string, req: Request): string {
+  const apps = AppDatabase.getAllApps();
+  const appIdQuery = typeof req.query.app === 'string' ? req.query.app.trim() : '';
+  const selectedApp = appIdQuery
+    ? apps.find((item) => item.id.toLowerCase() === appIdQuery.toLowerCase()) || null
+    : null;
+  const category = typeof req.query.category === 'string' ? req.query.category.trim() : undefined;
+  const platform = typeof req.query.platform === 'string' ? req.query.platform.trim() : undefined;
+
+  return injectSeoIntoHtml(rawHtml, {
+    origin: resolveRequestOrigin(req),
+    apps,
+    selectedApp,
+    category,
+    platform,
+  });
+}
+
 // Start dev or production server
 async function startServer() {
   if (!isProduction) {
@@ -983,12 +1023,32 @@ async function startServer() {
       },
       appType: 'spa',
     });
+
+    app.get(['/', '/index.html'], async (req: Request, res: Response, next: NextFunction) => {
+      const accept = String(req.headers.accept || '');
+      if (accept && !accept.includes('text/html') && !accept.includes('*/*')) {
+        return next();
+      }
+      try {
+        const indexPath = path.resolve(process.cwd(), 'index.html');
+        const template = fs.readFileSync(indexPath, 'utf-8');
+        const seoTemplate = buildSeoHtmlForRequest(template, req);
+        const transformed = await vite.transformIndexHtml(req.originalUrl, seoTemplate);
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache');
+        return res.status(200).send(transformed);
+      } catch (err) {
+        return next(err);
+      }
+    });
+
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(process.cwd(), 'dist');
     const distIndex = path.join(distPath, 'index.html');
     app.use(
       express.static(distPath, {
+        index: false,
         setHeaders: (res, filePath) => {
           if (filePath.endsWith('.html')) {
             res.setHeader('Cache-Control', 'no-cache');
@@ -998,12 +1058,15 @@ async function startServer() {
         },
       })
     );
-    app.get('*', (_req, res) => {
+    app.get('*', (req, res) => {
       if (!fs.existsSync(distIndex)) {
         return res.status(503).send('Production bundle not found. Run npm run build first.');
       }
+      const rawHtml = fs.readFileSync(distIndex, 'utf-8');
+      const renderedHtml = buildSeoHtmlForRequest(rawHtml, req);
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
       res.setHeader('Cache-Control', 'no-cache');
-      return res.sendFile(distIndex);
+      return res.status(200).send(renderedHtml);
     });
   }
 

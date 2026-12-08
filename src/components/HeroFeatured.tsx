@@ -56,6 +56,7 @@ export const HeroFeatured: React.FC<HeroFeaturedProps> = ({
           <p className="text-xs font-semibold text-zinc-400 tracking-wide">{todayFormatted}</p>
           <h1 className="text-3xl sm:text-4xl lg:text-[42px] font-black text-white tracking-tight leading-none mt-1">
             Today
+            <span className="sr-only"> – MRS App Store Verified App Downloads</span>
           </h1>
         </div>
         <div className="hidden sm:flex items-center gap-2 text-xs text-zinc-400 tabular-nums">

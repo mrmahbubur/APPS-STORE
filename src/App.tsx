@@ -14,6 +14,7 @@ import {
   trackAppView,
   trackSponsorClick,
 } from './utils/analytics';
+import { syncDocumentSeo } from './utils/seo';
 import type {
   AppItem,
   CatalogSortOption,
@@ -168,6 +169,16 @@ export default function App() {
       }
     }
   }, [apps]);
+
+  // Keep document title, OpenGraph/Twitter tags, canonical link, and Schema.org JSON-LD synchronized
+  useEffect(() => {
+    syncDocumentSeo({
+      apps,
+      selectedApp,
+      category: selectedCategory,
+      platform: selectedPlatform,
+    });
+  }, [apps, selectedApp, selectedCategory, selectedPlatform]);
 
   const handleSelectApp = (app: AppItem) => {
     setSelectedApp(app);
@@ -345,6 +356,11 @@ export default function App() {
       )}
 
       <main className="flex-1 max-w-[1360px] w-full mx-auto px-4 sm:px-6 lg:px-8 pt-2 sm:pt-4">
+        {!(featuredApp && !searchQuery && selectedCategory === 'All' && selectedPlatform === 'All') && (
+          <h1 className="sr-only">
+            MRS App Store – Android APK, Smart TV &amp; Windows Downloads
+          </h1>
+        )}
         {featuredApp && !searchQuery && selectedCategory === 'All' && selectedPlatform === 'All' && (
           <>
             <HeroFeatured

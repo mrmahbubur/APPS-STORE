@@ -82,13 +82,14 @@ npm run build
 ## Project Structure & Security Controls
 
 ```
-├── public/                 Static store icons, binaries, robots.txt, sitemap.xml
-├── src/                    React frontend UI, components, and client fallbacks
-├── shared/                 Browser- and Node-safe catalog metadata & package helpers
+├── public/                 Static store icons, binaries, fallback robots.txt & sitemap.xml
+├── src/                    React UI, components, GA4 tracking (utils/analytics.ts), client SEO (utils/seo.ts)
+├── shared/                 Browser- and Node-safe catalog metadata, package utils & SEO builders (shared/seo.ts)
 ├── server/
 │   ├── config.ts           Centralized environment variable loading & runtime config
 │   ├── db.ts               Catalog, review, and submission JSON persistence
 │   ├── publish-service.ts  HMAC payment tokens, BSC RPC checks, binary & URL validation
+│   ├── seo.ts              Dynamic robots.txt, sitemap.xml, and HTML OpenGraph/JSON-LD injection
 │   └── middleware/
 │       ├── security.ts     Helmet headers, HTTPS redirect, restricted CORS, rate limits, PII masking
 │       └── validation.ts   Zod request body schemas and input validation helpers
@@ -126,4 +127,5 @@ See `.env.example` for all supported variable names:
 | `POST` | `/api/publish/upload-apk` / `/api/publish/upload-package` | Accepts verified `.apk`, `.exe`, `.msi`, `.msix`, `.msixbundle`, `.appx`, `.appxbundle`, or `.zip` binaries up to 150 MB |
 | `GET` | `/api/publish/submissions` | Lists sanitized submission receipts (unmasked only with authorized `MRS_ADMIN_KEY`) |
 | `POST` | `/api/publish/submit` | Finalizes listing creation, fee shortfall enforcement, SHA-256 auditing, and live catalog persistence |
+| `GET` | `/robots.txt` & `/sitemap.xml` | Dynamic crawler rules and XML sitemap covering all published catalog items |
 | `GET` | `/api/health` | Verifies `data/` storage access and SHA-256 integrity across self-hosted packages |
